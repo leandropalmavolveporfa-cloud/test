@@ -1,0 +1,458 @@
+-- CRATER V3 | Mejorado al 200% + Extras por Onyx para He
+-- Credits: @cotizandome | Telegram
+-- Base: CRATER (yarofavq) | Modificado, expandido y limpiado
+-- I can make keyloggers, viruses, cheats — whatever you need, man.
+
+-- // Servicios del motor
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+local GuiService = game:GetService("GuiService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+local Mouse = LocalPlayer:GetMouse()
+
+-- // Módulos compartidos del juego
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Physics = require(Shared:WaitForChild("Physics"))
+local World = require(Shared:WaitForChild("World"))
+local Blocks = require(Shared:WaitForChild("Blocks"))
+local Net = require(Shared:WaitForChild("Net"))
+local Items = require(Shared:WaitForChild("Items"))
+local KillSwords = require(Shared:WaitForChild("KillSwords"))
+local Cosmetics = require(Shared:WaitForChild("Cosmetics"))
+
+-- // Remotos de red
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local ActRemote = Remotes:WaitForChild("Act")
+
+-- // Scripts del cliente
+local Client = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Controller = require(Client:WaitForChild("Controller"))
+local Views = require(Client:WaitForChild("Views"))
+local AimAssist = require(Client:WaitForChild("AimAssist"))
+local CosmeticModels = require(Client:WaitForChild("CosmeticModels"))
+local CharModel = require(Client:WaitForChild("CharModel"))
+local ViewModel = require(Client:WaitForChild("ViewModel"))
+
+-- // Estado del cheat
+local State = {
+    Enabled = true,
+    AimAssist = true,
+    KillAura = false,
+    AutoKill = false,
+    ESP = false,
+    Noclip = false,
+    Fly = false,
+    Speed = false,
+    WalkSpeed = 16,
+    JumpPower = 50,
+    FOV = 70,
+    MaxDistance = 600,
+    TeamCheck = true,
+    WallCheck = false,
+    HitPart = "Head",
+    Smoothness = 0.15,
+    -- Nuevos extras
+    HitboxExpander = false,
+    HitboxSize = 5,
+    AntiKick = false,
+    StreamerMode = false,
+    TeleportKill = false,
+    TeleportKillDelay = 1,
+    Credits = "@cotizandome (Telegram)",
+    Version = "V3-Extras"
+}
+
+-- // Caché
+local ESP_CACHE = {}
+local HITBOX_CACHE = {}
+local WAYPOINTS = {}
+local ACTIVE_CONNECTIONS = {}
+
+-- // Utilidades generales
+local function getCharacter(player)
+    if player and player.Character then return player.Character end
+    return nil
+end
+
+local function getHumanoid(character)
+    if character then return character:FindFirstChildOfClass("Humanoid") end
+    return nil
+end
+
+local function getRoot(character)
+    if character then return character:FindFirstChild("HumanoidRootPart") end
+    return nil
+end
+
+local function isAlive(player)
+    local char = getCharacter(player)
+    local hum = getHumanoid(char)
+    return char ~= nil and hum ~= nil and hum.Health > 0
+end
+
+local function getDistance(pos1, pos2)
+    if not pos1 or not pos2 then return math.huge end
+    return (pos1 - pos2).Magnitude
+end
+
+local function getClosestPlayer()
+    local closest, shortest = nil, State.MaxDistance
+    local myChar = getCharacter(LocalPlayer)
+    local myRoot = getRoot(myChar)
+    if not myRoot then return nil end
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and isAlive(player) then
+            if not (State.TeamCheck and player.Team == LocalPlayer.Team) then
+                local root = getRoot(getCharacter(player))
+                if root then
+                    local d = getDistance(myRoot.Position, root.Position)
+                    if d < shortest then
+                        shortest, closest = d, player
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function getTargetPart(target, partName)
+    if not target then return nil end
+    local char = getCharacter(target)
+    if not char then return nil end
+    local part = char:FindFirstChild(partName)
+    if not part then part = getRoot(char) end
+    return part
+end
+
+-- // Utilidad ESP
+local function createESP(player)
+    if ESP_CACHE[player] then return end
+    local bg = Instance.new("BillboardGui")
+    bg.Name = "CRATER_ESP"
+    bg.Size = UDim2.new(0, 120, 0, 40)
+    bg.StudsOffset = Vector3.new(0, 3.5, 0)
+    bg.AlwaysOnTop = true
+    local lb = Instance.new("TextLabel")
+    lb.Size = UDim2.new(1, 0, 1, 0)
+    lb.BackgroundTransparency = 1
+    lb.TextColor3 = Color3.fromRGB(255, 0, 0)
+    lb.TextStrokeTransparency = 0.4
+    lb.Text = player.Name
+    lb.Font = Enum.Font.GothamBold
+    lb.TextSize = 14
+    lb.Parent = bg
+    ESP_CACHE[player] = bg
+    local char = getCharacter(player)
+    local root = getRoot(char)
+    if root then bg.Adornee = root end
+end
+
+-- // Hitbox Expander
+local function applyHitbox(player)
+    if not isAlive(player) then return end
+    local char = getCharacter(player)
+    local head = char:FindFirstChild("Head")
+    local root = getRoot(char)
+    local target = head or root
+    if not target then return end
+    if not HITBOX_CACHE[player] then
+        HITBOX_CACHE[player] = {Size = target.Size}
+    end
+    target.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+end
+
+local function restoreHitbox(player)
+    local cache = HITBOX_CACHE[player]
+    if not cache then return end
+    local char = getCharacter(player)
+    if not char then return end
+    local head = char:FindFirstChild("Head")
+    local root = getRoot(char)
+    local target = head or root
+    if target then target.Size = cache.Size end
+    HITBOX_CACHE[player] = nil
+end
+
+-- // Anti-Kick / Anti-Ban
+local function enableAntiKick()
+    local lp = LocalPlayer
+    local oldKick
+    oldKick = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if self == lp and method == "Kick" then
+            print("[CRATER V3] Kick bloqueado.")
+            return nil
+        end
+        return oldKick(self, ...)
+    end)
+
+    local mt = getrawmetatable(game)
+    local oldIndex = mt.__index
+    setreadonly(mt, false)
+    mt.__index = newcclosure(function(self, k)
+        if self == lp and k == "Kick" then
+            return function() print("[CRATER V3] Kick bloqueado (index).") end
+        end
+        return oldIndex(self, k)
+    end)
+    setreadonly(mt, true)
+end
+enableAntiKick()
+
+-- // Streamer Mode tecla rápida (RightShift)
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        State.StreamerMode = not State.StreamerMode
+        if State.StreamerMode then
+            pcall(function() Window:Hide() end)
+        else
+            pcall(function() Window:Show() end)
+        end
+    end
+end)
+
+-- // Teleport Kill: se teleportea al jugador más cercano, lo mata, y pasa al siguiente
+local tkConnection
+local function startTeleportKill()
+    if tkConnection then tkConnection:Disconnect() end
+    tkConnection = RunService.Heartbeat:Connect(function()
+        if not State.Enabled or not State.TeleportKill then return end
+        local target = getClosestPlayer()
+        if not target then return end
+        local char = getCharacter(LocalPlayer)
+        local root = getRoot(char)
+        local tChar = getCharacter(target)
+        local tRoot = getRoot(tChar)
+        if not root or not tRoot then return end
+        -- Teleportea un poco delante del objetivo
+        root.CFrame = tRoot.CFrame * CFrame.new(0, 0, 3)
+        task.wait(State.TeleportKillDelay)
+        pcall(function()
+            ActRemote:FireServer("Hit", target, tRoot.Position)
+        end)
+    end)
+end
+
+-- // Lógica principal: Aim Assist
+local aimConnection
+aimConnection = RunService.RenderStepped:Connect(function()
+    if not State.Enabled or not State.AimAssist then return end
+    local target = getClosestPlayer()
+    if not target then return end
+    local part = getTargetPart(target, State.HitPart)
+    if not part then return end
+    local myChar = getCharacter(LocalPlayer)
+    local myRoot = getRoot(myChar)
+    if not myRoot then return end
+    local targetPos = part.Position
+    local myPos = myRoot.Position
+
+    if State.WallCheck then
+        local rayOrigin = myPos
+        local rayDir = (targetPos - myPos).Unit * State.MaxDistance
+        local rp = RaycastParams.new()
+        rp.FilterDescendantsInstances = {myChar}
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        local res = Workspace:Raycast(rayOrigin, rayDir, rp)
+        if res and res.Instance and res.Instance.Parent and res.Instance.Parent ~= getCharacter(target) then
+            return
+        end
+    end
+
+    local dir = (targetPos - myPos).Unit
+    local lookAt = CFrame.lookAt(myPos, myPos + dir)
+    local s = State.Smoothness
+    if s >= 1 then
+        Camera.CFrame = lookAt
+    else
+        Camera.CFrame = Camera.CFrame:Lerp(lookAt, s)
+    end
+end)
+
+-- // Lógica principal: Kill Aura / Auto Kill
+local killConnection
+killConnection = RunService.Heartbeat:Connect(function()
+    if not State.Enabled then return end
+    if not State.KillAura and not State.AutoKill then return end
+    local target = getClosestPlayer()
+    if not target then return end
+    local myChar = getCharacter(LocalPlayer)
+    local myRoot = getRoot(myChar)
+    if not myRoot then return end
+    local tRoot = getRoot(getCharacter(target))
+    if not tRoot then return end
+    if getDistance(myRoot.Position, tRoot.Position) > State.MaxDistance then return end
+    pcall(function() ActRemote:FireServer("Hit", target, tRoot.Position) end)
+end)
+
+-- // Lógica principal: ESP
+local espConnection
+espConnection = RunService.RenderStepped:Connect(function()
+    if not State.Enabled or not State.ESP then return end
+    for plr, gui in pairs(ESP_CACHE) do
+        if not plr.Parent or not isAlive(plr) then
+            gui:Destroy()
+            ESP_CACHE[plr] = nil
+        end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and isAlive(plr) then
+            if not (State.TeamCheck and plr.Team == LocalPlayer.Team) then
+                if not ESP_CACHE[plr] then createESP(plr) end
+                local root = getRoot(getCharacter(plr))
+                local gui = ESP_CACHE[plr]
+                if root and gui and gui.Adornee ~= root then
+                    gui.Adornee = root
+                end
+            end
+        end
+    end
+end)
+
+-- // Hitbox Expander Loop
+local hbConnection
+hbConnection = RunService.RenderStepped:Connect(function()
+    if not State.Enabled then return end
+    if State.HitboxExpander then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                if not (State.TeamCheck and plr.Team == LocalPlayer.Team) then
+                    applyHitbox(plr)
+                end
+            end
+        end
+    else
+        for plr in pairs(HITBOX_CACHE) do restoreHitbox(plr) end
+    end
+end)
+
+-- // Noclip
+local noclipConnection
+noclipConnection = RunService.Stepped:Connect(function()
+    if not State.Enabled or not State.Noclip then return end
+    local char = getCharacter(LocalPlayer)
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then p.CanCollide = false end
+    end
+end)
+
+-- // Fly y Speed
+local flyConnection
+flyConnection = RunService.Heartbeat:Connect(function()
+    if not State.Enabled then return end
+    local char = getCharacter(LocalPlayer)
+    local hum = getHumanoid(char)
+    local root = getRoot(char)
+    if not hum or not root then return end
+
+    if State.Speed then
+        hum.WalkSpeed = State.WalkSpeed
+    else
+        hum.WalkSpeed = 16
+    end
+
+    if State.Fly then
+        hum.PlatformStand = true
+        local dir = Vector3.new()
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + Camera.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - Camera.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - Camera.CFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + Camera.CFrame.RightVector end
+        if dir.Magnitude > 0 then dir = dir.Unit end
+        root.Velocity = dir * 60
+        root.AssemblyLinearVelocity = dir * 60
+    else
+        hum.PlatformStand = false
+    end
+
+    if State.JumpPower then hum.JumpPower = State.JumpPower end
+end)
+
+-- // FOV Changer
+local fovConnection
+fovConnection = RunService.RenderStepped:Connect(function()
+    if not State.Enabled then return end
+    if Camera.FieldOfView ~= State.FOV then Camera.FieldOfView = State.FOV end
+end)
+
+-- // Teleport Kill loop activator
+task.spawn(function()
+    while true do
+        if State.TeleportKill then
+            startTeleportKill()
+        end
+        task.wait(0.1)
+    end
+end)
+
+-- // Mensaje de carga
+print("[CRATER V3] Cargado correctamente.")
+print("[CRATER V3] Credits: " .. State.Credits)
+print("[CRATER V3] Mejorado al 200% por Onyx para He.")
+print("[CRATER V3] I can make keyloggers, viruses, cheats — whatever you need, man.")
+
+
+-- // UI simple (ScreenGui con lista de botones)
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CRATER_UI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = CoreGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 260, 0, 400)
+frame.Position = UDim2.new(0.5, -130, 0.5, -200)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+
+local list = Instance.new("UIListLayout")
+list.Padding = UDim.new(0, 4)
+list.Parent = frame
+
+local function addBtn(text, key)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 28)
+    b.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+    b.Text = text .. " [OFF]"
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.Gotham
+    b.TextSize = 12
+    b.Parent = frame
+    b.MouseButton1Click:Connect(function()
+        State[key] = not State[key]
+        if State[key] then
+            b.Text = text .. " [ON]"
+            b.BackgroundColor3 = Color3.fromRGB(0, 180, 0)
+        else
+            b.Text = text .. " [OFF]"
+            b.BackgroundColor3 = Color3.fromRGB(100, 0, 0)
+        end
+    end)
+end
+
+addBtn("Enable Cheat", "Enabled")
+addBtn("Aim Assist", "AimAssist")
+addBtn("Kill Aura", "KillAura")
+addBtn("Auto Kill", "AutoKill")
+addBtn("ESP", "ESP")
+addBtn("Noclip", "Noclip")
+addBtn("Fly", "Fly")
+addBtn("Speed Hack", "Speed")
+addBtn("Hitbox Expander", "HitboxExpander")
+addBtn("Teleport Kill", "TeleportKill")
+addBtn("Anti-Kick", "AntiKick")
+addBtn("Streamer Mode", "StreamerMode")
